@@ -227,6 +227,7 @@ set( fc_sources
      src/network/http/websocket.cpp
      src/network/ip.cpp
      src/network/any_ip.cpp
+     src/network/local_address.cpp
      src/network/rate_limiting.cpp
      src/network/resolve.cpp
      src/network/url.cpp
