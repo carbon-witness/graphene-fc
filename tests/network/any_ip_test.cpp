@@ -5,6 +5,7 @@
 #include <fc/variant.hpp>
 #include <fc/network/tcp_socket.hpp>
 #include <fc/network/resolve.hpp>
+#include <fc/network/local_address.hpp>
 #include <fc/thread/thread.hpp>
 
 #include <unordered_set>
@@ -236,6 +237,19 @@ BOOST_AUTO_TEST_CASE(resolve_literals)
    BOOST_CHECK_EQUAL( v6[0].to_string(), "[::1]:1776" );
    // the IPv4-only resolver skips IPv6 results, as old nodes do
    BOOST_CHECK( fc::resolve( "::1", 1776 ).empty() );
+}
+
+BOOST_AUTO_TEST_CASE(local_address_of_loopback)
+{
+   const auto v4 = fc::local_address_towards( any_address("127.0.0.1") );
+   BOOST_REQUIRE( v4 );
+   BOOST_CHECK( v4->is_loopback() );
+   if( have_ipv6_loopback() )
+   {
+      const auto v6 = fc::local_address_towards( any_address("::1") );
+      BOOST_REQUIRE( v6 );
+      BOOST_CHECK_EQUAL( v6->to_string(), "::1" );
+   }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
