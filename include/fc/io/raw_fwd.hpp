@@ -32,7 +32,7 @@ namespace fc {
    class ripemd160;
 
    template<typename IntType, typename EnumType> class enum_type;
-   namespace ip { class endpoint; }
+   namespace ip { class endpoint; class any_address; class any_endpoint; }
 
    namespace ecc { class public_key; class private_key; }
 
@@ -85,6 +85,10 @@ namespace fc {
     template<typename Stream> inline void unpack( Stream& s, path& v, uint32_t _max_depth=FC_PACK_MAX_DEPTH );
     template<typename Stream> inline void pack( Stream& s, const ip::endpoint& v, uint32_t _max_depth=FC_PACK_MAX_DEPTH );
     template<typename Stream> inline void unpack( Stream& s, ip::endpoint& v, uint32_t _max_depth=FC_PACK_MAX_DEPTH );
+    template<typename Stream> inline void pack( Stream& s, const ip::any_address& v, uint32_t _max_depth=FC_PACK_MAX_DEPTH );
+    template<typename Stream> inline void unpack( Stream& s, ip::any_address& v, uint32_t _max_depth=FC_PACK_MAX_DEPTH );
+    template<typename Stream> inline void pack( Stream& s, const ip::any_endpoint& v, uint32_t _max_depth=FC_PACK_MAX_DEPTH );
+    template<typename Stream> inline void unpack( Stream& s, ip::any_endpoint& v, uint32_t _max_depth=FC_PACK_MAX_DEPTH );
 
 
     template<typename Stream, typename T> void unpack( Stream& s, fc::optional<T>& v, uint32_t _max_depth=FC_PACK_MAX_DEPTH );
