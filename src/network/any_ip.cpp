@@ -3,7 +3,7 @@
 #include <fc/exception/exception.hpp>
 #include <fc/crypto/city.hpp>
 
-#include <boost/asio/ip/address.hpp>
+#include "asio_ip.hpp"
 
 #include <cstring>
 
@@ -19,16 +19,6 @@ namespace fc { namespace ip {
     constexpr uint32_t v4( uint8_t a, uint8_t b, uint8_t c, uint8_t d )
     {
       return (uint32_t(a) << 24) | (uint32_t(b) << 16) | (uint32_t(c) << 8) | uint32_t(d);
-    }
-
-    any_address from_asio( const boost::asio::ip::address& a )
-    {
-      if( a.is_v4() )
-        return any_address::from_v4_uint( a.to_v4().to_uint() );
-      const auto bytes = a.to_v6().to_bytes();
-      any_address::v6_bytes_type out;
-      std::memcpy( out.data(), bytes.data(), out.size() );
-      return any_address::from_v6_bytes( out );
     }
   }
 
@@ -47,7 +37,7 @@ namespace fc { namespace ip {
   {
     try
     {
-      *this = from_asio( boost::asio::ip::make_address( s ) );
+      *this = detail::from_asio( boost::asio::ip::make_address( s ) );
     }
     FC_RETHROW_EXCEPTIONS( warn, "error parsing IP address ${address}", ("address", s) )
   }
