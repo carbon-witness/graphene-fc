@@ -3,6 +3,9 @@
 #include <fc/network/any_ip.hpp>
 #include <fc/io/raw.hpp>
 #include <fc/variant.hpp>
+#include <fc/network/tcp_socket.hpp>
+#include <fc/network/resolve.hpp>
+#include <fc/thread/thread.hpp>
 
 #include <unordered_set>
 
@@ -123,6 +126,116 @@ BOOST_AUTO_TEST_CASE(variant_round_trip)
    fc::variant v( ep, 1 );
    BOOST_CHECK_EQUAL( v.as_string(), "[2a09:5302:ffff::d5a]:1776" );
    BOOST_CHECK( v.as<any_endpoint>(1) == ep );
+}
+
+namespace {
+   // Accepts one connection on the server and connects to it; returns the remote endpoint
+   // seen by the server and the local endpoint of the client
+   std::pair<any_endpoint, any_endpoint> connect_once( fc::tcp_server& server, const any_endpoint& target )
+   {
+      fc::tcp_socket accepted;
+      fc::future<void> accepting = fc::async( [&]{ server.accept( accepted ); } );
+      fc::tcp_socket client;
+      client.connect_to( target );
+      accepting.wait();
+      return { accepted.remote_any_endpoint(), client.local_any_endpoint() };
+   }
+
+   bool have_ipv6_loopback()
+   {
+      try
+      {
+         fc::tcp_server probe;
+         probe.listen( any_endpoint::from_string("[::1]:0"), true );
+         return true;
+      }
+      catch( const fc::exception& )
+      {
+         return false;
+      }
+   }
+}
+
+BOOST_AUTO_TEST_CASE(tcp_ipv4)
+{
+   fc::tcp_server server;
+   server.listen( any_endpoint::from_string("127.0.0.1:0") );
+   const any_endpoint local = server.get_local_any_endpoint();
+   BOOST_CHECK( local.is_v4() );
+   BOOST_CHECK( local.port() != 0 );
+   BOOST_CHECK_EQUAL( server.get_local_endpoint().port(), local.port() );
+
+   const auto seen = connect_once( server, local );
+   BOOST_CHECK_EQUAL( seen.first.to_string(), seen.second.to_string() );
+   BOOST_CHECK( seen.first.is_v4() );
+}
+
+BOOST_AUTO_TEST_CASE(tcp_dual_stack)
+{
+   if( !have_ipv6_loopback() )
+   {
+      BOOST_TEST_MESSAGE( "no IPv6 on this system, tcp_dual_stack skipped" );
+      return;
+   }
+   fc::tcp_server server;
+   server.set_reuse_address();
+   server.listen( any_endpoint::from_string("[::]:0") );
+   const any_endpoint local = server.get_local_any_endpoint();
+   BOOST_CHECK( local.is_v6() );
+   BOOST_CHECK( local.get_address().is_unspecified() );
+   // the IPv4 view of [::] for old callers
+   BOOST_CHECK_EQUAL( std::string(server.get_local_endpoint()), "0.0.0.0:" + std::to_string(local.port()) );
+
+   // an IPv6 client is seen as IPv6
+   const auto v6 = connect_once( server, any_endpoint( any_address("::1"), local.port() ) );
+   BOOST_CHECK( v6.first.is_v6() );
+   BOOST_CHECK_EQUAL( v6.first.to_string(), v6.second.to_string() );
+
+   // an IPv4 client of the same socket is seen as IPv4, not as ::ffff:127.0.0.1
+   const auto v4 = connect_once( server, any_endpoint( any_address("127.0.0.1"), local.port() ) );
+   BOOST_CHECK( v4.first.is_v4() );
+   BOOST_CHECK_EQUAL( v4.first.to_string(), v4.second.to_string() );
+}
+
+BOOST_AUTO_TEST_CASE(tcp_v6_only)
+{
+   if( !have_ipv6_loopback() )
+   {
+      BOOST_TEST_MESSAGE( "no IPv6 on this system, tcp_v6_only skipped" );
+      return;
+   }
+   fc::tcp_server server;
+   server.listen( any_endpoint::from_string("[::]:0"), true );
+   const uint16_t port = server.get_local_any_endpoint().port();
+   fc::tcp_socket client;
+   BOOST_CHECK_THROW( client.connect_to( any_endpoint( any_address("127.0.0.1"), port ) ), fc::exception );
+}
+
+BOOST_AUTO_TEST_CASE(tcp_family_mismatch)
+{
+   fc::tcp_socket sock;
+   sock.open(); // IPv4
+   BOOST_CHECK_THROW( sock.bind( any_endpoint::from_string("[::1]:0") ), fc::exception );
+   // the legacy accessors refuse an IPv6 endpoint instead of returning a wrong one
+   if( have_ipv6_loopback() )
+   {
+      fc::tcp_socket v6;
+      v6.bind( any_endpoint::from_string("[::1]:0") );
+      BOOST_CHECK( v6.local_any_endpoint().is_v6() );
+      BOOST_CHECK_THROW( v6.local_endpoint(), fc::exception );
+   }
+}
+
+BOOST_AUTO_TEST_CASE(resolve_literals)
+{
+   const auto v4 = fc::resolve_any( "127.0.0.1", 1776 );
+   BOOST_REQUIRE_EQUAL( v4.size(), 1u );
+   BOOST_CHECK_EQUAL( v4[0].to_string(), "127.0.0.1:1776" );
+   const auto v6 = fc::resolve_any( "::1", 1776 );
+   BOOST_REQUIRE_EQUAL( v6.size(), 1u );
+   BOOST_CHECK_EQUAL( v6[0].to_string(), "[::1]:1776" );
+   // the IPv4-only resolver skips IPv6 results, as old nodes do
+   BOOST_CHECK( fc::resolve( "::1", 1776 ).empty() );
 }
 
 BOOST_AUTO_TEST_SUITE_END()

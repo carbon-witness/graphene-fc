@@ -1,11 +1,14 @@
 #include <fc/network/tcp_socket.hpp>
 #include <fc/network/ip.hpp>
+#include <fc/network/any_ip.hpp>
 #include <fc/network/tcp_socket_io_hooks.hpp>
 #include <fc/fwd_impl.hpp>
 #include <fc/asio.hpp>
 #include <fc/log/logger.hpp>
 #include <fc/io/stdio.hpp>
 #include <fc/exception/exception.hpp>
+
+#include "asio_ip.hpp"
 
 #if defined _WIN32 || defined WIN32 || defined OS_WIN64 || defined _WIN64 || defined WIN64 || defined WINNT
 # include <mstcpip.h>
@@ -116,12 +119,21 @@ namespace fc {
     return my->_io_hooks->writesome(my->_sock, buf, len, offset);
   }
 
+  namespace
+  {
+    fc::ip::endpoint legacy_or_throw( const fc::ip::any_endpoint& ep )
+    {
+      const auto legacy = ep.to_legacy();
+      FC_ASSERT( legacy, "${ep} is an IPv6 endpoint", ("ep", ep.to_string()) );
+      return *legacy;
+    }
+  }
+
   fc::ip::endpoint tcp_socket::remote_endpoint()const
   {
     try
     {
-      auto rep = my->_sock.remote_endpoint();
-      return  fc::ip::endpoint(rep.address().to_v4().to_uint(), rep.port() );
+      return legacy_or_throw( remote_any_endpoint() );
     } 
     FC_RETHROW_EXCEPTIONS( warn, "error getting socket's remote endpoint" );
   }
@@ -131,10 +143,74 @@ namespace fc {
   {
     try
     {
-      auto boost_local_endpoint = my->_sock.local_endpoint();
-      return fc::ip::endpoint(boost_local_endpoint.address().to_v4().to_uint(), boost_local_endpoint.port() );
+      return legacy_or_throw( local_any_endpoint() );
     } 
     FC_RETHROW_EXCEPTIONS( warn, "error getting socket's local endpoint" );
+  }
+
+  fc::ip::any_endpoint tcp_socket::remote_any_endpoint()const
+  {
+    try
+    {
+      return detail::from_asio( my->_sock.remote_endpoint() );
+    }
+    FC_RETHROW_EXCEPTIONS( warn, "error getting socket's remote endpoint" );
+  }
+
+  fc::ip::any_endpoint tcp_socket::local_any_endpoint()const
+  {
+    try
+    {
+      return detail::from_asio( my->_sock.local_endpoint() );
+    }
+    FC_RETHROW_EXCEPTIONS( warn, "error getting socket's local endpoint" );
+  }
+
+  void tcp_socket::open_for( const fc::ip::any_endpoint& endpoint )
+  {
+    my->_sock.open( endpoint.is_v6() ? boost::asio::ip::tcp::v6() : boost::asio::ip::tcp::v4() );
+  }
+
+  namespace
+  {
+    // An open socket of the other family cannot be used for the endpoint
+    void check_family( boost::asio::ip::tcp::socket& sock, const fc::ip::any_endpoint& endpoint )
+    {
+      boost::system::error_code ec;
+      const auto local = sock.local_endpoint( ec );
+      if( !ec )
+        FC_ASSERT( local.address().is_v6() == endpoint.is_v6(),
+                   "the socket is open for IPv${f}, the endpoint ${ep} is not",
+                   ("f", local.address().is_v6() ? 6 : 4)("ep", endpoint.to_string()) );
+    }
+  }
+
+  void tcp_socket::connect_to( const fc::ip::any_endpoint& remote_endpoint )
+  {
+    if( my->_sock.is_open() )
+      check_family( my->_sock, remote_endpoint );
+    fc::asio::tcp::connect( my->_sock, detail::to_asio( remote_endpoint ) );
+  }
+
+  void tcp_socket::bind( const fc::ip::any_endpoint& local_endpoint )
+  {
+    try
+    {
+      if( !my->_sock.is_open() )
+        open_for( local_endpoint );
+      else
+        check_family( my->_sock, local_endpoint );
+      my->_sock.bind( detail::to_asio( local_endpoint ) );
+    }
+    catch (const fc::exception&)
+    {
+      throw;
+    }
+    catch (const std::exception& except)
+    {
+      elog("Exception binding outgoing connection to desired local endpoint ${endpoint}: ${what}", ("endpoint", local_endpoint.to_string())("what", except.what()));
+      FC_THROW("error binding to ${endpoint}: ${what}", ("endpoint", local_endpoint.to_string())("what", except.what()));
+    }
   }
 
   size_t tcp_socket::readsome( char* buf, size_t len ) 
@@ -255,7 +331,32 @@ namespace fc {
         }
       }
 
+      // SO_REUSEADDR (and SO_REUSEPORT) on the acceptor, kept to set them again when the
+      // acceptor is reopened for IPv6
+      void apply_reuse_address()
+      {
+        boost::asio::ip::tcp::acceptor::reuse_address option(_reuse_address);
+        _accept.set_option(option);
+#if defined(__APPLE__) || (defined(__linux__) && defined(SO_REUSEPORT))
+        // OSX needs SO_REUSEPORT in addition to SO_REUSEADDR.
+        // This probably needs to be set for any BSD
+        if (_reuse_address && detail::have_so_reuseport)
+        {
+          int reuseport_value = 1;
+          if (setsockopt(_accept.native_handle(), SOL_SOCKET, SO_REUSEPORT,
+                         (char*)&reuseport_value, sizeof(reuseport_value)) < 0)
+          {
+            if (errno == ENOPROTOOPT)
+              detail::have_so_reuseport = false;
+            else
+              wlog("Error setting SO_REUSEPORT");
+          }
+        }
+#endif // __APPLE__
+      }
+
       boost::asio::ip::tcp::acceptor _accept;
+      bool _reuse_address = false;
   };
   void tcp_server::close() {
     if( my && my->_accept.is_open() ) 
@@ -283,24 +384,8 @@ namespace fc {
   {
     if( !my ) 
       my = new impl;
-    boost::asio::ip::tcp::acceptor::reuse_address option(enable);
-    my->_accept.set_option(option);
-#if defined(__APPLE__) || (defined(__linux__) && defined(SO_REUSEPORT))
-    // OSX needs SO_REUSEPORT in addition to SO_REUSEADDR.
-    // This probably needs to be set for any BSD
-    if (detail::have_so_reuseport)
-    {
-      int reuseport_value = 1;
-      if (setsockopt(my->_accept.native_handle(), SOL_SOCKET, SO_REUSEPORT,
-                     (char*)&reuseport_value, sizeof(reuseport_value)) < 0)
-      {
-        if (errno == ENOPROTOOPT)
-          detail::have_so_reuseport = false;
-        else
-          wlog("Error setting SO_REUSEPORT");
-      }
-    }
-#endif // __APPLE__
+    my->_reuse_address = enable;
+    my->apply_reuse_address();
   }
   void tcp_server::listen( uint16_t port ) 
   {
@@ -325,11 +410,39 @@ namespace fc {
     FC_RETHROW_EXCEPTIONS(warn, "error listening on socket");
   }
 
+  void tcp_server::listen( const fc::ip::any_endpoint& ep, bool v6_only )
+  {
+    if( !my ) 
+      my = new impl;
+    try
+    {
+      if( ep.is_v6() )
+      {
+        // the acceptor is opened for IPv4 in the constructor
+        my->_accept.close();
+        my->_accept.open( boost::asio::ip::tcp::v6() );
+        my->_accept.set_option( boost::asio::ip::v6_only( v6_only ) );
+        if( my->_reuse_address )
+          my->apply_reuse_address();
+      }
+      my->_accept.bind( detail::to_asio( ep ) );
+      my->_accept.listen();
+    } 
+    FC_RETHROW_EXCEPTIONS(warn, "error listening on ${ep}", ("ep", ep.to_string()));
+  }
+
   fc::ip::endpoint tcp_server::get_local_endpoint() const
   {
+    const fc::ip::any_endpoint local = get_local_any_endpoint();
+    if( local.is_v6() && local.get_address().is_unspecified() )
+      return fc::ip::endpoint( fc::ip::address(), local.port() );
+    return legacy_or_throw( local );
+  }
+
+  fc::ip::any_endpoint tcp_server::get_local_any_endpoint() const
+  {
     FC_ASSERT( my != nullptr );
-    return fc::ip::endpoint(my->_accept.local_endpoint().address().to_v4().to_uint(), 
-                            my->_accept.local_endpoint().port() );
+    return detail::from_asio( my->_accept.local_endpoint() );
   }
 
   uint16_t tcp_server::get_port()const
