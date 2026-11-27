@@ -133,9 +133,8 @@ IF( WIN32 )
   set(Boost_USE_MULTITHREADED ON)
   set(BOOST_ALL_DYN_LINK OFF) # force dynamic linking for all libraries
 
-  LIST(APPEND PLATFORM_SPECIFIC_LIBS ws2_32 crypt32 mswsock userenv)
-
-  # iphlpapi.lib
+  # iphlpapi: GetAdaptersAddresses, to tell a temporary IPv6 address from a stable one
+  LIST(APPEND PLATFORM_SPECIFIC_LIBS ws2_32 crypt32 mswsock userenv iphlpapi)
 ENDIF(WIN32)
 
 FIND_PACKAGE(Boost CONFIG COMPONENTS ${BOOST_COMPONENTS})
