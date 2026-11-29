@@ -7,6 +7,10 @@ add_executable( task_cancel_test all_tests.cpp thread/task_cancel.cpp )
 target_link_libraries( task_cancel_test fc )
 
 
+# IPv4/IPv6 addresses and sockets; a small binary for the CI of the node
+add_executable( any_ip_test all_tests.cpp network/any_ip_test.cpp )
+target_link_libraries( any_ip_test fc )
+
 add_executable( bloom_test all_tests.cpp bloom_test.cpp )
 target_link_libraries( bloom_test fc )
 
@@ -37,6 +41,7 @@ add_executable( all_tests all_tests.cpp
                           io/stream_tests.cpp
                           io/tcp_test.cpp
                           io/varint_tests.cpp
+                          network/any_ip_test.cpp
                           network/http/websocket_test.cpp
                           thread/task_cancel.cpp
                           thread/thread_tests.cpp
